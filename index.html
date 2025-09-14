@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Drawing Calculator — Clean Light UI</title>
+  <style>
+    :root{
+      --bg: #ffffff;
+      --fg: #111111;
+      --muted: #666666;
+      --accent: #000000;
+      --glass: rgba(0,0,0,0.04);
+      --radius: 12px;
+      --shadow: 0 6px 18px rgba(0,0,0,0.08);
+      font-family: Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial;
+    }
+    html,body{height:100%;margin:0;background:var(--bg);color:var(--fg)}
+    .app{
+      min-height:100vh;
+      display:flex;
+      align-items:center;
+      justify-content:center;
+      padding:24px;
+      box-sizing:border-box;
+    }
+    .card{
+      width:900px;max-width:95vw;background:var(--bg);border-radius:var(--radius);box-shadow:var(--shadow);display:grid;grid-template-columns:1fr 360px;gap:20px;padding:22px;align-items:center
+    }
+    @media (max-width:900px){
+      .card{grid-template-columns:1fr;}
+    }
+
+    .canvas-wrap{background:var(--glass);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:10px;align-items:stretch}
+    .toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+    button{background:transparent;border:1px solid var(--muted);padding:8px 12px;border-radius:10px;cursor:pointer;font-weight:600}
+    button.primary{background:var(--accent);color:white;border:0}
+    button.active{background:var(--accent);color:#fff}
+    button:active{transform:translateY(1px)}
+    .size-input{width:60px}
+
+    canvas{background:white;border-radius:8px;border:1px solid #eee;box-shadow:0 6px 14px rgba(0,0,0,0.03);width:100%;height:420px;touch-action:none}
+    .right{display:flex;flex-direction:column;gap:14px;padding:8px}
+    .panel{background:#fff;border-radius:10px;padding:12px;border:1px solid #f0f0f0}
+    .result{font-size:28px;font-weight:700;padding:12px;border-radius:8px;min-height:72px;display:flex;align-items:center;justify-content:center;background:linear-gradient(180deg,#fff,#fafafa)}
+    .meta{font-size:13px;color:var(--muted)}
+    .small{font-size:13px;color:var(--muted)}
+    .note{font-size:13px;color:var(--muted);line-height:1.4}
+    footer{font-size:12px;color:var(--muted);text-align:center;margin-top:16px}
+    pre{font-size:12px}
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="card">
+      <div class="canvas-wrap">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+          <div>
+            <strong>Draw a math equation</strong>
+            <div class="small">Use mouse or touch. Draw clearly for best recognition.</div>
+          </div>
+          <div class="toolbar">
+            <label class="small">Brush</label>
+            <input id="size" class="size-input" type="range" min="2" max="30" value="8" />
+            <button id="undo">Undo</button>
+            <button id="clear">Clear</button>
+            <button id="eraser">Eraser</button>
+            <button id="submit" class="primary">Recognize & Solve (Local OCR)</button>
+            <button id="sendToServer">Ask Server</button>
+          </div>
+        </div>
+
+        <canvas id="drawCanvas" width="1200" height="560"></canvas>
+        <div class="note">Tip: Write numbers and operators clearly. If OCR fails, try thicker strokes.</div>
+      </div>
+
+      <div class="right">
+        <div class="panel">
+          <div class="meta">Recognized equation</div>
+          <div id="recognized" class="result">—</div>
+        </div>
+
+        <div class="panel">
+          <div class="meta">Answer</div>
+          <div id="answer" class="result">—</div>
+        </div>
+
+        <div class="panel">
+          <div class="meta">Logs</div>
+          <pre id="log" style="height:120px;overflow:auto;margin:8px 0;padding:8px;background:#fbfbfb;border-radius:8px;border:1px solid #f0f0f0"></pre>
+        </div>
+
+        <footer>Made by Daanish Dhanwani and co partner Soham</footer>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@2.1.5/dist/tesseract.min.js"></script>
+  <script>
+    const canvas = document.getElementById('drawCanvas');
+    const ctx = canvas.getContext('2d');
+    let drawing = false;
+    let last = {x:0,y:0};
+    let brush = 8;
+    let erasing = false; // state for eraser
+    const undoStack = [];
+
+    function pushState(){ undoStack.push(canvas.toDataURL()); if(undoStack.length>20) undoStack.shift(); }
+    function restoreState(dataUrl){ const img = new Image(); img.onload=()=>{ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(img,0,0);} ; img.src=dataUrl; }
+
+    (function init(){
+      const cssWidth = canvas.getBoundingClientRect().width || 800;
+      const cssHeight = 420;
+      const ratio = window.devicePixelRatio || 1;
+      canvas.width = cssWidth * ratio;
+      canvas.height = cssHeight * ratio;
+      canvas.style.width = cssWidth + 'px';
+      canvas.style.height = cssHeight + 'px';
+      ctx.scale(ratio, ratio);
+      ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      ctx.fillStyle = '#fff'; ctx.fillRect(0,0,canvas.width,canvas.height);
+      pushState();
+    })();
+
+    function getPointer(e){
+      const rect = canvas.getBoundingClientRect();
+      const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+      const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+      return {x: clientX - rect.left, y: clientY - rect.top};
+    }
+    function start(e){ 
+      drawing = true; 
+      last=getPointer(e); 
+      ctx.beginPath(); 
+      ctx.moveTo(last.x,last.y); 
+      ctx.lineWidth=brush; 
+      ctx.strokeStyle= erasing ? '#fff' : '#000'; 
+      e.preventDefault(); 
+    }
+    function move(e){ 
+      if(!drawing) return; 
+      const p=getPointer(e); 
+      ctx.lineTo(p.x,p.y); 
+      ctx.stroke(); 
+      last=p; 
+      e.preventDefault(); 
+    }
+    function end(e){ 
+      if(!drawing) return; 
+      drawing=false; 
+      ctx.closePath(); 
+      pushState(); 
+      e.preventDefault(); 
+    }
+
+    canvas.addEventListener('mousedown', start);
+    canvas.addEventListener('touchstart', start);
+    canvas.addEventListener('mousemove', move);
+    canvas.addEventListener('touchmove', move, {passive:false});
+    window.addEventListener('mouseup', end);
+    window.addEventListener('touchend', end);
+
+    document.getElementById('size').addEventListener('input', e=>{ brush = parseInt(e.target.value,10); });
+    document.getElementById('clear').addEventListener('click', ()=>{ ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);pushState(); log('Canvas cleared'); updateUI('-', '-'); });
+    document.getElementById('undo').addEventListener('click', ()=>{ if(undoStack.length>1){ undoStack.pop(); restoreState(undoStack[undoStack.length-1]); log('Undo'); } });
+
+    // eraser toggle
+    const eraserBtn = document.getElementById('eraser');
+    eraserBtn.addEventListener('click', ()=>{
+      erasing = !erasing;
+      eraserBtn.classList.toggle('active', erasing);
+      log(erasing ? 'Eraser enabled' : 'Eraser disabled');
+    });
+
+    function log(msg){ const t=document.getElementById('log'); t.textContent=new Date().toLocaleTimeString()+' — '+msg+'\n'+t.textContent; }
+    function updateUI(rec, ans){ document.getElementById('recognized').textContent=rec; document.getElementById('answer').textContent=ans; }
+
+    async function recognizeAndSolve(){
+      updateUI('…','…');
+      const dataUrl = canvas.toDataURL('image/png');
+      try{
+        log('Running OCR with Tesseract.js');
+        const { data:{ text } } = await Tesseract.recognize(dataUrl,'eng');
+        let expr=text.replace(/\s+/g,'').replace(/×|x|X/g,'*').replace(/[—–]/g,'-').replace(/÷/g,'/').replace(/,/,'.');
+        expr=expr.replace(/[^0-9+\-*/().^]/g,'');
+        if(!expr) throw new Error('No math detected');
+        const jsExpr=expr.replace(/\^/g,'**');
+        const result=new Function('return ('+jsExpr+')')();
+        updateUI(expr,String(result));
+        log('Solved: '+expr+' = '+result);
+      }catch(err){ updateUI('-', '-'); log('Error: '+err.message); }
+    }
+
+    document.getElementById('submit').addEventListener('click', recognizeAndSolve);
+
+    document.getElementById('sendToServer').addEventListener('click', async ()=>{
+      const dataUrl = canvas.toDataURL('image/png');
+      log('Sending image to backend server...');
+      try{
+        const resp = await fetch('http://localhost:3000/api/solve', {
+          method:'POST',
+          headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({ image: dataUrl })
+        });
+        if(!resp.ok) throw new Error('Server returned '+resp.status);
+        const json=await resp.json();
+        updateUI(json.recognized||'-', json.answer||'-');
+        log('Server response received');
+      }catch(e){ log('Server error: '+e.message); }
+    });
+  </script>
+</body>
+</html>
